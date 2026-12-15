@@ -13,6 +13,10 @@ npm start
 
 Abre `http://localhost:3000`. Para jugar con amigos en tu misma red, el servidor imprime al arrancar las direcciones `http://<tu-ip>:3000`. Para jugar por internet, despliégalo en cualquier hosting de Node (Render, Railway, Fly.io, un VPS…): usa la variable `PORT` y necesita WebSockets.
 
+El menú ofrece dos formas de entrar: **Buscar partida** empareja automáticamente al jugador con una sala humana disponible y crea una sala `match-*` cuando hace falta; **Jugar en sala** conserva el acceso manual por nombre de sala.
+
+También incluye reconexión temporal durante 20 segundos, estadísticas locales (victorias, bajas y racha máxima), modo por equipos Rojo/Azul y configuración manual de jugadores, bajas para ganar y bots al crear una sala.
+
 | Variable   | Por defecto | Qué hace |
 |------------|-------------|----------|
 | `PORT`     | `3000`      | Puerto HTTP/WebSocket |

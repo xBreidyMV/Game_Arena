@@ -65,6 +65,16 @@ body.playing #game { cursor: none; }
   -webkit-user-select: text;
 }
 #menu input:focus { border-color: var(--accent); }
+#menu select {
+  width: 100%; background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line);
+  border-radius: 10px; padding: 11px 12px; color: var(--text); font-size: 16px;
+}
+#menu select option { background: #10172b; }
+.room-config { margin-top: 14px; color: var(--muted); font-size: 13px; }
+.room-config summary { cursor: pointer; }
+.config-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
+.config-grid label { margin: 0; }
+.config-grid input { margin-top: 6px; }
 
 #swatches { display: flex; gap: 10px; flex-wrap: wrap; }
 .swatch {
@@ -93,7 +103,17 @@ body.playing #game { cursor: none; }
 }
 #play:hover { filter: brightness(1.1); }
 #play:disabled { opacity: 0.6; cursor: wait; }
+.menu-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 20px; }
+.menu-actions #play { margin-top: 0; }
+#matchmake {
+  padding: 13px 8px; border: 1px solid rgba(77, 208, 225, 0.55); border-radius: 12px;
+  background: rgba(77, 208, 225, 0.12); color: var(--text);
+  font-size: 16px; font-weight: 800; cursor: pointer;
+}
+#matchmake:hover { background: rgba(77, 208, 225, 0.22); }
+#matchmake.searching { background: rgba(255, 179, 71, 0.16); border-color: rgba(255, 179, 71, 0.65); }
 #menu-error { margin-top: 10px; min-height: 18px; color: var(--danger); font-size: 14px; text-align: center; }
+.stats { display: flex; justify-content: center; gap: 14px; margin-top: 10px; color: var(--muted); font-size: 12px; }
 .help { margin: 14px 0 0; padding-left: 18px; color: var(--muted); font-size: 13px; line-height: 1.7; }
 .help b { color: var(--text); }
 

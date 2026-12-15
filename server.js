@@ -5,6 +5,7 @@ const os = require('os');
 const express = require('express');
 const { Server } = require('socket.io');
 const Room = require('./src/Room');
+const Matchmaker = require('./src/Matchmaker');
 
 const PORT = parseInt(process.env.PORT, 10) || 3000;
 const BOT_FILL = process.env.BOT_FILL !== undefined
@@ -29,6 +30,8 @@ const io = new Server(server, {
 });
 
 const rooms = new Map();
+const matchmakingQueue = new Map();
+const reconnectTimers = new Map();
 
 app.use(express.static(path.join(__dirname, 'public')));
 app.get('/shared.js', (req, res) => res.sendFile(path.join(__dirname, 'shared', 'shared.js')));
@@ -43,7 +46,77 @@ function sanitizeRoom(raw) {
   return id || 'arena';
 }
 
+function createRoom(roomId, options = {}) {
+  return new Room(roomId, io, {
+    botFill: options.botFill === undefined ? BOT_FILL : options.botFill,
+    killLimit: options.killLimit,
+    maxPlayers: options.maxPlayers,
+  });
+}
+
+const matchmaker = new Matchmaker({
+  rooms,
+  createRoom,
+  maxRooms: MAX_ROOMS,
+  maxPlayers: Room.CFG.maxPlayers,
+});
+
+function joinRoom(socket, data, ack) {
+  const reply = typeof ack === 'function' ? ack : () => {};
+  try {
+    if (socket.data.player) return reply({ ok: false, error: 'Ya estás dentro de una partida' });
+    const d = data && typeof data === 'object' ? data : {};
+    const roomId = sanitizeRoom(d.room);
+    let room = rooms.get(roomId);
+    if (!room) {
+      if (rooms.size >= MAX_ROOMS) return reply({ ok: false, error: 'Servidor lleno, inténtalo más tarde' });
+      const killLimit = Number(d.killLimit);
+      const maxPlayers = Number(d.maxPlayers);
+      const botFill = Number(d.botFill);
+      room = createRoom(roomId, {
+        killLimit: Number.isFinite(killLimit) ? killLimit : undefined,
+        maxPlayers: Number.isFinite(maxPlayers) ? maxPlayers : undefined,
+        botFill: Number.isFinite(botFill) ? botFill : undefined,
+      });
+      rooms.set(roomId, room);
+      room.start();
+    }
+    const sessionId = typeof d.sessionId === 'string' ? d.sessionId.replace(/[^a-z0-9_-]/gi, '').slice(0, 64) : '';
+    let player = null;
+    if (sessionId) {
+      for (const candidate of room.players.values()) {
+        if (!candidate.isBot && candidate.sessionId === sessionId) {
+          player = candidate;
+          break;
+        }
+      }
+    }
+    if (player) {
+      clearTimeout(reconnectTimers.get(sessionId));
+      reconnectTimers.delete(sessionId);
+      player.socket = socket;
+      player.connected = true;
+      socket.join(room.channel);
+      socket.data.room = room;
+      socket.data.player = player;
+      reply({ ok: true, reconnected: true, id: player.id, room: roomId, cfg: room.publicConfig(), sessionId });
+      room.boardDirty = true;
+      return;
+    }
+    if (room.humanCount() >= room.maxPlayers) return reply({ ok: false, error: 'La sala está llena' });
+    const playerId = sessionId || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    player = room.addHuman(socket, d.name, d.color, d.team, playerId);
+    socket.data.room = room;
+    socket.data.player = player;
+    reply({ ok: true, id: player.id, room: roomId, cfg: room.publicConfig(), sessionId: playerId });
+  } catch (err) {
+    console.error('join error:', err);
+    reply({ ok: false, error: 'Error interno del servidor' });
+  }
+}
+
 function leave(socket) {
+  matchmakingQueue.delete(socket.id);
   const room = socket.data.room;
   const player = socket.data.player;
   if (!room || !player) return;
@@ -62,27 +135,28 @@ io.on('connection', (socket) => {
   socket.data.player = null;
 
   socket.on('join', (data, ack) => {
+    matchmakingQueue.delete(socket.id);
+    joinRoom(socket, data, ack);
+  });
+
+  socket.on('matchmake', (data, ack) => {
     const reply = typeof ack === 'function' ? ack : () => {};
-    try {
-      if (socket.data.player) return reply({ ok: false, error: 'Ya estás dentro de una partida' });
-      const d = data && typeof data === 'object' ? data : {};
-      const roomId = sanitizeRoom(d.room);
-      let room = rooms.get(roomId);
-      if (!room) {
-        if (rooms.size >= MAX_ROOMS) return reply({ ok: false, error: 'Servidor lleno, inténtalo más tarde' });
-        room = new Room(roomId, io, { botFill: BOT_FILL });
-        rooms.set(roomId, room);
-        room.start();
-      }
-      if (room.humanCount() >= Room.CFG.maxPlayers) return reply({ ok: false, error: 'La sala está llena' });
-      const player = room.addHuman(socket, d.name, d.color);
-      socket.data.room = room;
-      socket.data.player = player;
-      reply({ ok: true, id: player.id, room: roomId, cfg: room.publicConfig() });
-    } catch (err) {
-      console.error('join error:', err);
-      reply({ ok: false, error: 'Error interno del servidor' });
-    }
+    if (socket.data.player) return reply({ ok: false, error: 'Ya estás dentro de una partida' });
+    if (matchmakingQueue.has(socket.id)) return reply({ ok: true, searching: true });
+    matchmakingQueue.set(socket.id, {
+      socket,
+      name: data && typeof data === 'object' ? data.name : '',
+      color: data && typeof data === 'object' ? data.color : '',
+      team: data && typeof data === 'object' ? data.team : 'free',
+      sessionId: data && typeof data === 'object' ? data.sessionId : '',
+      queuedAt: Date.now(),
+      ack: reply,
+    });
+    reply({ ok: true, searching: true });
+  });
+
+  socket.on('cancel_matchmake', () => {
+    matchmakingQueue.delete(socket.id);
   });
 
   socket.on('input', (arr) => {
@@ -100,8 +174,58 @@ io.on('connection', (socket) => {
   socket.on('ping', (cb) => { if (typeof cb === 'function') cb(); });
 
   socket.on('leave', () => leave(socket));
-  socket.on('disconnect', () => leave(socket));
+  socket.on('disconnect', () => {
+    matchmakingQueue.delete(socket.id);
+    const room = socket.data.room;
+    const player = socket.data.player;
+    if (!room || !player) return;
+    socket.data.room = null;
+    socket.data.player = null;
+    player.socket = null;
+    player.connected = false;
+    room.syncBots();
+
+    if (!player.sessionId) return;
+    const sessionId = player.sessionId;
+    clearTimeout(reconnectTimers.get(sessionId));
+    reconnectTimers.set(sessionId, setTimeout(() => {
+      reconnectTimers.delete(sessionId);
+      room.removePlayer(player.id);
+      if (room.humanCount() === 0) {
+        room.stop();
+        if (rooms.get(room.id) === room) rooms.delete(room.id);
+      }
+    }, 20000));
+  });
 });
+
+const matchmakingTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [socketId, request] of matchmakingQueue) {
+    if (!request.socket.connected) {
+      matchmakingQueue.delete(socketId);
+      continue;
+    }
+    if (now - request.queuedAt < 400) continue;
+
+    const room = matchmaker.assign();
+    matchmakingQueue.delete(socketId);
+    if (!room) {
+      request.ack({ ok: false, error: 'Servidor lleno, inténtalo más tarde' });
+      continue;
+    }
+    joinRoom(request.socket, {
+      name: request.name,
+      color: request.color,
+      team: request.team,
+      sessionId: request.sessionId,
+      room: room.id,
+    }, (res) => {
+      request.socket.emit('matchmaking_result', res);
+    });
+  }
+}, 200);
+matchmakingTimer.unref();
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`\n  Arena Blaster escuchando en http://localhost:${PORT}`);

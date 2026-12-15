@@ -34,7 +34,9 @@ class Room {
     this.id = id;
     this.io = io;
     this.channel = 'room:' + id; // prefijo para no chocar con salas internas de socket.io
-    this.botFill = opts.botFill || 0;
+    this.botFill = Math.max(0, Math.min(16, Number(opts.botFill) || 0));
+    this.killLimit = Math.max(5, Math.min(100, Number(opts.killLimit) || CFG.killLimit));
+    this.maxPlayers = Math.max(2, Math.min(CFG.maxPlayers, Number(opts.maxPlayers) || CFG.maxPlayers));
     this.players = new Map();
     this.bullets = [];
     this.nextPlayerId = 1;
@@ -77,14 +79,16 @@ class Room {
     return {
       tickRate: CFG.tickRate,
       maxHp: CFG.maxHp,
-      killLimit: CFG.killLimit,
+      killLimit: this.killLimit,
       rapidMs: CFG.rapidTime * 1000,
+      maxPlayers: this.maxPlayers,
+      botFill: this.botFill,
     };
   }
 
   humanCount() {
     let n = 0;
-    for (const p of this.players.values()) if (!p.isBot) n++;
+    for (const p of this.players.values()) if (!p.isBot && p.connected !== false) n++;
     return n;
   }
 
@@ -95,7 +99,7 @@ class Room {
   }
 
   info() {
-    return { id: this.id, players: this.humanCount(), bots: this.botCount(), max: CFG.maxPlayers };
+    return { id: this.id, players: this.humanCount(), bots: this.botCount(), max: this.maxPlayers, killLimit: this.killLimit };
   }
 
   emitRoom(ev, data) { this.io.to(this.channel).emit(ev, data); }
@@ -103,10 +107,11 @@ class Room {
   sys(text) { this.emitRoom('chat', { s: 1, t: text }); }
 
   // ---------- jugadores ----------
-  makePlayer({ name, color, socket = null, isBot = false }) {
+  makePlayer({ name, color, socket = null, isBot = false, team = 'free', sessionId = '' }) {
     const now = this.now();
     return {
       id: this.nextPlayerId++, name, color, socket, isBot,
+      team, sessionId, connected: !isBot,
       x: 0, y: 0, angle: 0, hp: CFG.maxHp, alive: false,
       kills: 0, deaths: 0,
       keys: 0, shoot: false, queue: [], seq: 0, lastQueuedSeq: 0,
@@ -120,13 +125,14 @@ class Room {
     };
   }
 
-  addHuman(socket, rawName, rawColor) {
+  addHuman(socket, rawName, rawColor, team = 'free', sessionId = '') {
     const name = String(rawName == null ? '' : rawName)
       .replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 16)
       || 'Jugador' + Math.floor(100 + Math.random() * 900);
     const color = typeof rawColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(rawColor)
       ? rawColor : COLORS[Math.floor(Math.random() * COLORS.length)];
-    const p = this.makePlayer({ name, color, socket });
+    const validTeam = team === 'red' || team === 'blue' ? team : 'free';
+    const p = this.makePlayer({ name, color, socket, team: validTeam, sessionId });
     this.players.set(p.id, p);
     socket.join(this.channel);
     this.spawn(p, this.now());
@@ -165,7 +171,8 @@ class Room {
     const used = new Set();
     for (const p of this.players.values()) if (p.isBot) used.add(p.name);
     const name = BOT_NAMES.find((n) => !used.has(n)) || 'Bot ' + this.nextPlayerId;
-    const p = this.makePlayer({ name, color: COLORS[this.nextPlayerId % COLORS.length], isBot: true });
+    const team = this.botFill > 0 ? (this.botCount() % 2 === 0 ? 'red' : 'blue') : 'free';
+    const p = this.makePlayer({ name, color: COLORS[this.nextPlayerId % COLORS.length], isBot: true, team });
     this.players.set(p.id, p);
     this.spawn(p, this.now());
     return p;
@@ -329,6 +336,8 @@ class Room {
         }
         for (const t of this.players.values()) {
           if (!t.alive || t.id === b.owner || now < t.protectedUntil) continue;
+          const owner = this.players.get(b.owner);
+          if (owner && owner.team !== 'free' && owner.team === t.team) continue;
           if (S.segCircle(px, py, b.x, b.y, t.x, t.y, S.PLAYER_RADIUS + 3)) {
             this.damage(t, this.players.get(b.owner), CFG.bulletDamage, b.a, now);
             dead = true;
@@ -363,7 +372,16 @@ class Room {
     });
     if (victim.socket) victim.socket.emit('died', { by: killer ? killer.name : '?', ms: CFG.respawnTime * 1000 });
     this.boardDirty = true;
-    if (killer && killer !== victim && killer.kills >= CFG.killLimit) this.endRound(killer, now);
+    if (killer && killer !== victim) {
+      if (killer.team !== 'free') {
+        const teamKills = [...this.players.values()]
+          .filter((p) => p.team === killer.team)
+          .reduce((sum, p) => sum + p.kills, 0);
+        if (teamKills >= this.killLimit) this.endRound(killer, now);
+      } else if (killer.kills >= this.killLimit) {
+        this.endRound(killer, now);
+      }
+    }
   }
 
   endRound(winner, now) {
@@ -507,10 +525,10 @@ class Room {
       this.lastBoardAt = now;
       const list = [];
       for (const p of this.players.values()) {
-        list.push({ id: p.id, n: p.name, c: p.color, k: p.kills, d: p.deaths, b: p.isBot ? 1 : 0 });
+        list.push({ id: p.id, n: p.name, c: p.color, k: p.kills, d: p.deaths, b: p.isBot ? 1 : 0, t: p.team });
       }
       list.sort((a, b) => b.k - a.k || a.d - b.d);
-      this.emitRoom('board', { list, limit: CFG.killLimit });
+      this.emitRoom('board', { list, limit: this.killLimit });
     }
 
     const ps = [];

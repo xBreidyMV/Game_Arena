@@ -60,12 +60,38 @@
       <label>Tu color</label>
       <div id="swatches"></div>
 
+      <label for="team">Equipo</label>
+      <select id="team">
+        <option value="free">Libre para todos</option>
+        <option value="red">Equipo rojo</option>
+        <option value="blue">Equipo azul</option>
+      </select>
+
       <label for="room">Sala</label>
       <input id="room" maxlength="20" value="arena" autocomplete="off">
       <div id="rooms" class="rooms"></div>
 
-      <button id="play" type="button">Jugar</button>
+      <details class="room-config">
+        <summary>Configuración de sala</summary>
+        <div class="config-grid">
+          <label>Jugadores
+            <input id="max-players" type="number" min="2" max="16" value="16">
+          </label>
+          <label>Bajas para ganar
+            <input id="kill-limit" type="number" min="5" max="100" value="20">
+          </label>
+          <label>Bots
+            <input id="bot-fill" type="number" min="0" max="16" value="4">
+          </label>
+        </div>
+      </details>
+
+      <div class="menu-actions">
+        <button id="matchmake" class="secondary" type="button">Buscar partida</button>
+        <button id="play" type="button">Jugar en sala</button>
+      </div>
       <div id="menu-error"></div>
+      <div id="stats" class="stats"></div>
 
       <ul class="help">
         <li><b>WASD</b> / flechas — moverse</li>

@@ -16,6 +16,8 @@
 
   const el = {
     menu: $('menu'), hud: $('hud'), name: $('name'), room: $('room'), rooms: $('rooms'), play: $('play'),
+    matchmake: $('matchmake'), team: $('team'), maxPlayers: $('max-players'), killLimit: $('kill-limit'), botFill: $('bot-fill'),
+    stats: $('stats'),
     error: $('menu-error'), swatches: $('swatches'),
     hpFill: $('hp-fill'), hpText: $('hp-text'), kdK: $('kd-k'), kdD: $('kd-d'),
     ping: $('ping'), fps: $('fps'), roomName: $('room-name'), power: $('powerup'),
@@ -29,6 +31,11 @@
 
   const state = {
     socket: null, joined: false, myId: null, room: '',
+    matchmaking: false,
+    reconnecting: false,
+    sessionId: '',
+    lastJoinData: null,
+    stats: { kills: 0, deaths: 0, wins: 0, bestKills: 0 },
     color: COLORS[4],
     me: { x: 0, y: 0, hp: 100, alive: false, flags: 0, angle: 0 },
     err: { x: 0, y: 0 },
@@ -108,7 +115,20 @@
       el.name.value = localStorage.getItem('ab_name') || '';
       el.room.value = localStorage.getItem('ab_room') || 'arena';
       state.color = localStorage.getItem('ab_color') || state.color;
+      el.team.value = localStorage.getItem('ab_team') || 'free';
+      el.maxPlayers.value = localStorage.getItem('ab_max_players') || '16';
+      el.killLimit.value = localStorage.getItem('ab_kill_limit') || '20';
+      el.botFill.value = localStorage.getItem('ab_bot_fill') || '4';
+      state.sessionId = localStorage.getItem('ab_session') || '';
+      if (!state.sessionId) {
+        state.sessionId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+        localStorage.setItem('ab_session', state.sessionId);
+      }
+      state.stats = JSON.parse(localStorage.getItem('ab_stats') || '{}');
+      state.stats = Object.assign({ kills: 0, deaths: 0, wins: 0, bestKills: 0 }, state.stats);
     } catch (e) { /* almacenamiento no disponible */ }
+    if (!state.sessionId) state.sessionId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    renderStats();
     el.swatches.textContent = '';
     COLORS.forEach((c) => {
       const s = mk('div', 'swatch' + (c === state.color ? ' sel' : ''));
@@ -122,6 +142,7 @@
       el.swatches.appendChild(s);
     });
     el.play.addEventListener('click', play);
+    el.matchmake.addEventListener('click', toggleMatchmaking);
     [el.name, el.room].forEach((i) => i.addEventListener('keydown', (e) => { if (e.key === 'Enter') play(); }));
     refreshRooms();
     setInterval(() => { if (!state.joined) refreshRooms(); }, 3000);
@@ -143,6 +164,65 @@
   function showError(msg) {
     el.error.textContent = msg || '';
     el.play.disabled = false;
+    if (!state.matchmaking) el.matchmake.disabled = false;
+  }
+
+  function renderStats() {
+    if (!el.stats) return;
+    el.stats.textContent = '';
+    el.stats.appendChild(mk('span', '', `Victorias ${state.stats.wins}`));
+    el.stats.appendChild(mk('span', '', `Bajas ${state.stats.kills}`));
+    el.stats.appendChild(mk('span', '', `Racha máxima ${state.stats.bestKills}`));
+  }
+
+  function saveStats() {
+    try { localStorage.setItem('ab_stats', JSON.stringify(state.stats)); } catch (e) { /* ignorar */ }
+    renderStats();
+  }
+
+  function toggleMatchmaking() {
+    initAudio();
+    if (state.matchmaking) {
+      if (state.socket) state.socket.emit('cancel_matchmake');
+      state.matchmaking = false;
+      el.matchmake.textContent = 'Buscar partida';
+      el.matchmake.classList.remove('searching');
+      el.matchmake.disabled = false;
+      el.play.disabled = false;
+      showError('');
+      return;
+    }
+
+    const name = el.name.value.trim();
+    try {
+      localStorage.setItem('ab_name', name);
+      localStorage.setItem('ab_color', state.color);
+    } catch (e) { /* ignorar */ }
+    showError('');
+    el.play.disabled = true;
+    el.matchmake.disabled = false;
+    el.matchmake.textContent = 'Cancelar búsqueda';
+    el.matchmake.classList.add('searching');
+    state.matchmaking = true;
+    connect();
+    const matchData = { name, color: state.color, team: el.team.value, sessionId: state.sessionId };
+    state.lastJoinData = matchData;
+    state.socket.emit('matchmake', matchData, (res) => {
+      if (!res) {
+        state.matchmaking = false;
+        el.matchmake.textContent = 'Buscar partida';
+        el.matchmake.classList.remove('searching');
+        showError('No se pudo iniciar la búsqueda');
+        return;
+      }
+      if (!res.searching) {
+        state.matchmaking = false;
+        el.matchmake.textContent = 'Buscar partida';
+        el.matchmake.classList.remove('searching');
+      }
+      if (!res.ok) { showError(res.error || 'No se pudo encontrar una partida'); return; }
+      if (res.room) resetSession(res);
+    });
   }
 
   function play() {
@@ -154,17 +234,37 @@
       localStorage.setItem('ab_name', name);
       localStorage.setItem('ab_room', room);
       localStorage.setItem('ab_color', state.color);
+      localStorage.setItem('ab_team', el.team.value);
+      localStorage.setItem('ab_max_players', el.maxPlayers.value);
+      localStorage.setItem('ab_kill_limit', el.killLimit.value);
+      localStorage.setItem('ab_bot_fill', el.botFill.value);
     } catch (e) { /* ignorar */ }
     showError('');
     el.play.disabled = true;
     connect();
-    state.socket.emit('join', { name, room, color: state.color }, (res) => {
+    const joinData = {
+      name,
+      room,
+      color: state.color,
+      team: el.team.value,
+      sessionId: state.sessionId,
+      maxPlayers: Number(el.maxPlayers.value),
+      killLimit: Number(el.killLimit.value),
+      botFill: Number(el.botFill.value),
+    };
+    state.lastJoinData = joinData;
+    state.socket.emit('join', joinData, (res) => {
       if (!res || !res.ok) { showError((res && res.error) || 'No se pudo entrar a la sala'); return; }
       resetSession(res);
     });
   }
 
   function resetSession(res) {
+    state.matchmaking = false;
+    state.reconnecting = false;
+    el.matchmake.textContent = 'Buscar partida';
+    el.matchmake.classList.remove('searching');
+    el.matchmake.disabled = false;
     state.myId = res.id;
     state.room = res.room;
     state.joined = true;
@@ -194,6 +294,7 @@
 
   function backToMenu(msg) {
     state.joined = false;
+    state.matchmaking = false;
     state.typing = false;
     state.keys = 0;
     state.mouse.down = false;
@@ -214,6 +315,15 @@
     if (state.socket) return;
     const socket = io({ transports: ['websocket', 'polling'] });
     state.socket = socket;
+
+    socket.on('connect', () => {
+      if (!state.reconnecting || !state.lastJoinData) return;
+      const data = state.lastJoinData;
+      socket.emit('join', data, (res) => {
+        if (!res || !res.ok) { showError((res && res.error) || 'No se pudo reconectar'); return; }
+        resetSession(res);
+      });
+    });
 
     socket.on('snap', onSnapshot);
     socket.on('fx', (d) => { if (state.joined) state.fxQueue.push(d); });
@@ -249,6 +359,11 @@
       el.roundWinner.style.color = d.c;
       el.round.classList.remove('hidden');
       el.death.classList.add('hidden');
+      const mine = state.roster.get(state.myId);
+      if (d.n === (mine ? mine.n : '') || d.n === nameOf(state.myId)) {
+        state.stats.wins++;
+        saveStats();
+      }
     });
     socket.on('roundstart', () => {
       state.frozen = false;
@@ -257,9 +372,12 @@
       toast('¡Nueva ronda!', '#4dd0e1');
     });
     socket.on('disconnect', () => {
-      state.socket = null;
-      if (state.joined) backToMenu('Conexión perdida con el servidor');
-      try { socket.close(); } catch (e) { /* ya cerrado */ }
+      state.reconnecting = state.joined;
+      if (state.joined) toast('Reconectando…', '#ffe66d');
+    });
+    socket.on('matchmaking_result', (res) => {
+      if (!res || !res.ok) { showError((res && res.error) || 'No se pudo encontrar una partida'); return; }
+      resetSession(res);
     });
 
     setInterval(() => {
@@ -383,6 +501,15 @@
     setTimeout(() => row.remove(), 5000);
     while (el.killfeed.children.length > 6) el.killfeed.removeChild(el.killfeed.firstChild);
     if (k.ki === state.myId && k.vi !== state.myId) toast(`Eliminaste a ${k.v}`, '#ffe66d');
+    if (k.ki === state.myId && k.vi !== state.myId) {
+      state.stats.kills++;
+      const mine = state.roster.get(state.myId);
+      state.stats.bestKills = Math.max(state.stats.bestKills, mine ? mine.k + 1 : state.stats.kills);
+      saveStats();
+    } else if (k.vi === state.myId) {
+      state.stats.deaths++;
+      saveStats();
+    }
   }
 
   function toast(text, color) {
